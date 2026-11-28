@@ -157,10 +157,12 @@ way that trade goes.
 | `discard` | Write a digest-only tombstone and continue | One message is missing; later turns keep flowing |
 
 Configure it under `plugin` or `plugin.copilot` in `ovcli.conf`, or with
-`OPENVIKING_DEAD_LETTER_POLICY`. `discard` also drains dead letters a session
-already holds, so switching policy unblocks an existing backlog. `doctor` reports
-the resolved value under `behavior.deadLetterPolicy`. Retryable failures are
-unaffected: they are always retried, never discarded.
+`OPENVIKING_DEAD_LETTER_POLICY`. The file is read through the plugin settings
+loader rather than the knob schema, so both placements work and the harness-scoped
+one wins. `discard` also drains dead letters a session already holds, so switching
+policy unblocks an existing backlog. `doctor` reports the resolved value under
+`behavior.deadLetterPolicy`. Retryable failures are unaffected: they are always
+retried, never discarded.
 
 ## 6b. Edge WAF payload rewriting
 

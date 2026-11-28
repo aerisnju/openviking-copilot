@@ -14,7 +14,7 @@ import {
   shouldRegisterOpenVikingMcp,
 } from "./src/mcp-server-config.mjs";
 import { createMcpProjectionVerifier } from "./src/mcp-projection.mjs";
-import { applyExcludedTools } from "./src/capture-config.mjs";
+import { applyDeadLetterPolicy, applyExcludedTools } from "./src/capture-config.mjs";
 
 const extensionDirectory = dirname(fileURLToPath(import.meta.url));
 let activeRuntime;
@@ -48,7 +48,7 @@ async function getRuntime(input = {}) {
         earlyEvents.splice(0);
         return null;
       }
-      const config = applyExcludedTools(buildPluginConfig("copilot", { cwd }));
+      const config = applyDeadLetterPolicy(applyExcludedTools(buildPluginConfig("copilot", { cwd })));
       if (config.enabled === false || !config.baseUrl) {
         runtimeDisabled = true;
         earlyEvents.splice(0);

@@ -94,6 +94,10 @@ orphaned sessions and commits with unknown outcomes, which are not retried
 automatically. See
 [subagent capture and recovery](docs/configuration-security.md#subagent-memory-capture).
 
+A step-by-step checklist for a fresh machine, including the approval and
+verification steps that catch the most common failures, is in
+[Installing on another machine](docs/install.md).
+
 Install or remove the user extension from the repository root with:
 
 ```sh
@@ -180,6 +184,7 @@ subsequent commits may proceed past the intentionally omitted sequence.
 ## Design documents
 
 - [Design overview](docs/design-overview.md)
+- [Installing on another machine](docs/install.md)
 - [Known limitations](docs/known-limitations.md)
 - [Upstream dependencies](docs/upstream-dependencies.md)
 - [Release strategy](docs/release-strategy.md)

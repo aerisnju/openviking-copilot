@@ -7,6 +7,8 @@
  * the digest ledger consistent: if the two disagreed, an excluded tool would
  * look like a missing event and block the commit.
  */
+import { loadPluginSettings } from "../vendor/openviking-memory-plugin-shared/lib/plugin-config.mjs";
+
 export const EXCLUDED_TOOLS_ENV = "OPENVIKING_CAPTURE_EXCLUDED_TOOLS";
 
 /**
@@ -98,4 +100,27 @@ export function resolveExcludedTools(config = {}, env = process.env) {
 export function applyExcludedTools(config, env = process.env) {
   const excludedTools = resolveExcludedTools(config, env);
   return excludedTools.length > 0 ? { ...config, excludedTools } : config;
+}
+
+/**
+ * Lift `deadLetterPolicy` out of ovcli.conf's `plugin` section.
+ *
+ * `buildPluginConfig` only projects knobs that are declared in the vendored
+ * schema, and this one is not — it is a Copilot-adapter setting, so the schema
+ * does not know it. Reading it through `loadPluginSettings` is what makes the
+ * documented `plugin` / `plugin.copilot` placement actually work instead of
+ * silently falling back to the default.
+ */
+export function applyDeadLetterPolicy(config, env = process.env) {
+  if (config?.deadLetterPolicy !== undefined) return config;
+  let settings = {};
+  try {
+    settings = loadPluginSettings("copilot", env);
+  } catch {
+    // A hook must never die over a config file.
+    return config;
+  }
+  const fromFile = settings?.deadLetterPolicy;
+  if (fromFile === undefined || fromFile === null || fromFile === "") return config;
+  return { ...config, deadLetterPolicy: fromFile };
 }

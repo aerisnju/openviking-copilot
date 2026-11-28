@@ -9,7 +9,7 @@ import {
   shouldRunIntegrationTestPreCompact,
 } from "./src/integration-test-mode.mjs";
 import { runPreCompactHook } from "./src/pre-compact-hook.mjs";
-import { applyExcludedTools } from "./src/capture-config.mjs";
+import { applyDeadLetterPolicy, applyExcludedTools } from "./src/capture-config.mjs";
 
 const owner = "openviking-copilot";
 const extensionDirectory = dirname(fileURLToPath(import.meta.url));
@@ -52,7 +52,7 @@ try {
       process.exitCode = 0;
     } else {
       const input = await readInput();
-      const baseConfig = applyExcludedTools(buildPluginConfig("copilot", { cwd: input?.cwd }));
+      const baseConfig = applyDeadLetterPolicy(applyExcludedTools(buildPluginConfig("copilot", { cwd: input?.cwd })));
       const config = integrationTestMode
         ? { ...baseConfig, peerId: integrationTestMode.peerId, autoRecall: false }
         : baseConfig;
@@ -79,3 +79,4 @@ try {
 } catch (error) {
   log("pre-compact-failed-open", { name: error?.name || "Error" });
 }
+
