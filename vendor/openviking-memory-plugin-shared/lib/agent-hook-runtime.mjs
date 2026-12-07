@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { createLogger } from "./debug-log.mjs";
 import { sendSessionMessages } from "./batch-send.mjs";
 import { createOvHttp } from "./ov-http.mjs";
-import { enqueue, replayPending } from "./pending-queue.mjs";
+import { applyInputFilters, compileInputFilters } from "./input-filters.mjs";
+import { commitSession, enqueue, replayPending } from "./pending-queue.mjs";
 import { buildProfileBlock } from "./profile-inject.mjs";
-import { buildRecallBlock, isRecallEnabled } from "./recall-core.mjs";
+import { buildRecallBlockDetailed, isRecallEnabled } from "./recall-core.mjs";
 import { buildPluginConfig } from "./plugin-config.mjs";
 import { isRetryableFailure } from "./retryable.mjs";
 import { deriveHarnessSessionId, isBypassed } from "./session-model.mjs";
@@ -28,6 +29,8 @@ export function stableHash(...values) {
     .digest("hex");
 }
 
+const PLUGIN_MANIFEST = new URL("../plugin.json", import.meta.url);
+
 /**
  * The config for one of the thin hook harnesses.
  *
@@ -43,15 +46,28 @@ export function stableHash(...values) {
  * file may not carry connection or credential keys, so the base URL and API key
  * cannot move under a logger or fetch helper already built from the first load.
  */
-export function loadAgentHookConfig(clientId, cwd = process.cwd(), { env = process.env } = {}) {
+export function loadAgentHookConfig(
+  clientId,
+  cwd = process.cwd(),
+  { env = process.env, logFile = "", rootKeyFallback = false } = {},
+) {
+  const config = buildPluginConfig(clientId, {
+    cwd,
+    env,
+    // An installer-written entry names the version it installed; otherwise it
+    // is the plugin's own.
+    version: env.OPENVIKING_INTEGRATION_VERSION,
+    manifestUrl: PLUGIN_MANIFEST,
+    logFile: logFile || `${clientId}-hooks.log`,
+    rootKeyFallback,
+  });
   return {
-    ...buildPluginConfig(clientId, {
-      cwd,
-      env,
-      version: env.OPENVIKING_INTEGRATION_VERSION,
-      logFile: `${clientId}-hooks.log`,
-    }),
+    ...config,
     clientId,
+    // Installed but never set up: no config file and no server named in the
+    // environment. Nothing runs against the default address by accident.
+    configured: Boolean(config.cliPath || config.ovPath || env.OPENVIKING_URL || env.OPENVIKING_BASE_URL)
+      || /^(1|true|yes)$/i.test(String(env.OPENVIKING_MEMORY_ENABLED || "").trim()),
   };
 }
 
@@ -109,11 +125,44 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function withAgentHookLock(clientId, nativeSessionId, callback) {
+// Callers of one session inside this process, in the order they asked.
+const waiting = new Map();
+
+/**
+ * Run `callback` holding the session's lock, or return null when it cannot be
+ * taken within `waitMs`. A lock untouched for `staleMs` is taken over; a holder
+ * whose work can outlast that keeps the lock fresh with `heartbeatMs`.
+ *
+ * Between processes the lock only excludes. Inside one process callers also
+ * run in the order they called: a host that lives in its harness is handed
+ * events faster than they can be written, and a reply must not land before the
+ * message it answers.
+ */
+export async function withAgentHookLock(clientId, nativeSessionId, callback, options = {}) {
   const file = statePath(clientId, nativeSessionId);
+  const before = waiting.get(file) || Promise.resolve();
+  let done;
+  const held = new Promise((resolve) => { done = resolve; });
+  const mine = before.then(() => held);
+  waiting.set(file, mine);
+  let timer;
+  const myTurn = await Promise.race([
+    before.then(() => true),
+    new Promise((resolve) => { timer = setTimeout(resolve, options.waitMs ?? 5000, false); }),
+  ]);
+  clearTimeout(timer);
+  try {
+    return myTurn ? await withFileLock(file, callback, options) : null;
+  } finally {
+    done();
+    if (waiting.get(file) === mine) waiting.delete(file);
+  }
+}
+
+async function withFileLock(file, callback, { waitMs = 5000, staleMs = 60_000, heartbeatMs = 0 }) {
   const lock = `${file}.lock`;
   await mkdir(dirname(file), { recursive: true, mode: STATE_DIR_MODE });
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + waitMs;
   while (true) {
     try {
       await mkdir(lock, { mode: STATE_DIR_MODE });
@@ -121,7 +170,7 @@ export async function withAgentHookLock(clientId, nativeSessionId, callback) {
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
       try {
-        if (Date.now() - (await stat(lock)).mtimeMs > 60_000) {
+        if (Date.now() - (await stat(lock)).mtimeMs > staleMs) {
           await rm(lock, { recursive: true, force: true });
           continue;
         }
@@ -130,9 +179,17 @@ export async function withAgentHookLock(clientId, nativeSessionId, callback) {
       await sleep(50);
     }
   }
+  const heartbeat = heartbeatMs > 0
+    ? setInterval(() => {
+      const now = new Date();
+      utimes(lock, now, now).catch(() => {});
+    }, heartbeatMs)
+    : null;
+  heartbeat?.unref();
   try {
     return await callback(file);
   } finally {
+    if (heartbeat) clearInterval(heartbeat);
     await rm(lock, { recursive: true, force: true }).catch(() => {});
   }
 }
@@ -232,12 +289,18 @@ export async function addAgentMessages(fetchJSON, sessionId, payloads, peerId = 
 }
 
 export async function commitAgentSession(fetchJSON, sessionId, log = () => {}, payload = {}) {
-  const body = payload || {};
-  const result = await fetchJSON(`/api/v1/sessions/${encodeURIComponent(sessionId)}/commit`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-  await notePendingWrite("commitSession", sessionId, body, result);
+  const result = await commitSession(fetchJSON, sessionId, payload || {}, { log });
+  if (result.deferred) {
+    log("commit", { sessionId, ok: false, queued: result.pendingQueued, reason: "pending_writes" });
+    return result;
+  }
+  if (!result.ok && !isRetryableFailure(result)) {
+    const detail = result.error?.message || result.error?.code || "";
+    process.stderr.write(
+      `[ov] commitSession failed with non-retryable status ${result.status || "unknown"};`
+        + ` not enqueuing pending retry${detail ? ` (${detail})` : ""}\n`,
+    );
+  }
   log("commit", {
     sessionId,
     ok: result.ok,
@@ -264,14 +327,45 @@ export async function getAgentSessionContext(fetchJSON, sessionId, tokenBudget =
   return result.ok ? result.result : null;
 }
 
-export async function replayAgentPending(fetchJSON, log = () => {}) {
-  return replayPending(fetchJSON, log);
+export async function replayAgentPending(fetchJSON, log = () => {}, options = {}) {
+  return replayPending(fetchJSON, log, options);
 }
 
-export async function recallForPrompt(fetchJSON, cfg, prompt, cwd, log = () => {}, options = {}) {
-  if (!isRecallEnabled(cfg) || !String(prompt || "").trim()) return null;
+/**
+ * The query recall searches for, or "" when this prompt is not searched:
+ * `recallQueryFilters` dropped it, or what they left is shorter than
+ * `minQueryLength`.
+ */
+export function recallQuery(cfg, prompt, log = () => {}) {
+  let query = String(prompt || "").trim();
+  const filters = compileInputFilters(cfg.recallQueryFilters);
+  if (filters.errors.length) log("query_filter_errors", filters.errors);
+  if (filters.rules.length) {
+    const verdict = applyInputFilters(query, filters.rules, { role: "user" });
+    if (verdict.dropped) {
+      log("skip", { reason: "query_filter", rule: verdict.ruleIndex, op: verdict.op });
+      return "";
+    }
+    query = verdict.text;
+  }
+  if (query.length < cfg.minQueryLength) {
+    log("skip", { reason: "short_query" });
+    return "";
+  }
+  return query;
+}
+
+/**
+ * Recall for a prompt, with what the recall core reports beside the block
+ * (`stage`, `contentCount`, `hintCount`, `budgetUsed`). `options.runCompressor`
+ * is a host's local compressor.
+ */
+export async function recallDetailsForPrompt(fetchJSON, cfg, prompt, cwd, log = () => {}, options = {}) {
+  if (!isRecallEnabled(cfg)) return { block: "", stage: "disabled" };
+  const query = recallQuery(cfg, prompt, log);
+  if (!query) return { block: "", stage: "no_query" };
   const peer = resolveEffectivePeerId({ cfg, cwd });
-  return buildRecallBlock(fetchJSON, cfg, prompt, {
+  const details = await buildRecallBlockDetailed(fetchJSON, cfg, query, {
     actorPeerId: peer.peerId,
     legacyPeerId: peer.legacyPeerId,
     // Passing the OV session id is what turns on server-side query expansion
@@ -279,10 +373,18 @@ export async function recallForPrompt(fetchJSON, cfg, prompt, cwd, log = () => {
     sessionId: options.sessionId || "",
     excludeUris: cfg.recallExcludeUris,
     log,
+    ...(options.runCompressor ? { runCompressor: options.runCompressor, localCompressorAvailable: true } : {}),
   });
+  if (details.error) console.error(details.error);
+  return details;
+}
+
+export async function recallForPrompt(fetchJSON, cfg, prompt, cwd, log = () => {}, options = {}) {
+  return (await recallDetailsForPrompt(fetchJSON, cfg, prompt, cwd, log, options)).block || null;
 }
 
 export async function buildAgentProfile(fetchJSON, cfg, cwd) {
+  if (cfg.noAutoInject) return null;
   const peer = resolveEffectivePeerId({ cfg, cwd });
   const profile = await buildProfileBlock(fetchJSON, cfg.profileTokenBudget, peer.peerId, cfg);
   return profile?.block || null;

@@ -77,8 +77,43 @@ function boundedId(value, maxLength = 512) {
     : null;
 }
 
+const CONTENT_TEXT_TYPES = new Set(["text", "inputtext", "outputtext"]);
+const CONTENT_IMAGE_TYPES = new Set(["image", "inputimage", "outputimage"]);
+
+/**
+ * Join a tool result delivered as content blocks back into text.
+ *
+ * Hosts that run tools in-process (pi, dsh, Codex dynamic tools) return
+ * `[{type: "text", text: ...}, ...]` rather than a string. Falling through to
+ * `JSON.stringify` turns every line break into a literal `\n` and wraps the
+ * text in quotes, which is not what the tool said. Mirrors upstream's
+ * `contentBlocksText` (OpenViking #8263).
+ *
+ * Returns `null` when the value is not a recognised content-block list, so the
+ * caller keeps its existing behaviour for other shapes.
+ */
+function contentBlocksText(value) {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const chunks = [];
+  for (const block of value) {
+    const type = String(block?.type || "").toLowerCase().replace(/_/g, "");
+    if (CONTENT_TEXT_TYPES.has(type) && typeof block.text === "string") chunks.push(block.text);
+    else if (CONTENT_IMAGE_TYPES.has(type)) chunks.push("[image]");
+    else return null;
+  }
+  return chunks.join("\n");
+}
+
 function stringifyToolOutput(value) {
   const safeValue = redactSensitive(value);
+  // Hosts wrap the block list in `{ content: [...] }`; unwrap before deciding,
+  // the same way upstream's toolPayload reads `block.content` first.
+  const candidate = safeValue && typeof safeValue === "object" && !Array.isArray(safeValue)
+    && Array.isArray(safeValue.content)
+    ? safeValue.content
+    : safeValue;
+  const blocks = contentBlocksText(candidate);
+  if (blocks !== null) return truncateCaptureText(blocks, MAX_TOOL_CHARS);
   const text = typeof safeValue === "string" ? safeValue : JSON.stringify(safeValue);
   return truncateCaptureText(text ?? "", MAX_TOOL_CHARS);
 }

@@ -1,10 +1,10 @@
 import { enqueue } from "./pending-queue.mjs";
-import { isRetryableFailure } from "./retryable.mjs";
+import { isRetryableWriteFailure } from "./retryable.mjs";
 
 export const BATCH_LIMIT = 100;
 
 export function isRetryableSendFailure(res) {
-  return isRetryableFailure(res);
+  return isRetryableWriteFailure(res);
 }
 
 function makeResult() {
@@ -13,15 +13,23 @@ function makeResult() {
     queued: 0,
     enqueueFailed: 0,
     failed: 0,
+    refused: 0,
+    status: 0,
     retryable: false,
     usedBatch: true,
     lastError: null,
   };
 }
 
-async function enqueueRemainder(sessionId, payloads, startIndex, result, retryable, lastError) {
+function recordFailure(result, res, retryable, requestSize) {
   result.retryable = retryable;
-  result.lastError = lastError ?? null;
+  result.status = Number(res?.status || 0);
+  result.lastError = res?.error ?? res ?? null;
+  if (!retryable) result.refused = requestSize;
+}
+
+async function enqueueRemainder(sessionId, payloads, startIndex, result, retryable, res, requestSize) {
+  recordFailure(result, res, retryable, requestSize);
 
   if (!retryable) {
     result.failed += Math.max(0, payloads.length - startIndex);
@@ -61,10 +69,9 @@ async function sendSerial(fetchJSON, sessionId, payloads, startIndex, opts, resu
 
     const retryable = isRetryableSendFailure(res);
     if (opts.enqueueOnRetryable) {
-      return enqueueRemainder(sessionId, payloads, i, result, retryable, res?.error ?? res);
+      return enqueueRemainder(sessionId, payloads, i, result, retryable, res, 1);
     }
-    result.retryable = retryable;
-    result.lastError = res?.error ?? res ?? null;
+    recordFailure(result, res, retryable, 1);
     result.failed += payloads.length - i;
     return result;
   }
@@ -80,7 +87,12 @@ async function sendSerial(fetchJSON, sessionId, payloads, startIndex, opts, resu
  * @param {object} opts
  * @param {boolean} opts.enqueueOnRetryable - enqueue unsent payloads after a retryable failure
  * @param {Function} opts.onSent - called with the number of messages durably sent after each success
- * @returns {Promise<{sent:number,queued:number,enqueueFailed:number,failed:number,retryable:boolean,usedBatch:boolean,lastError:any}>}
+ * @returns {Promise<{sent:number,queued:number,enqueueFailed:number,failed:number,refused:number,status:number,retryable:boolean,usedBatch:boolean,lastError:any}>}
+ *   `status` is the HTTP status of the response that stopped the send, 0 when none did.
+ *   `failed` counts every payload not delivered once a request failed for good;
+ *   `refused` only those in that request, which the server refused with an HTTP
+ *   error (4xx) and will never take. A 2xx answer that could not be read (a
+ *   gateway's login page) is retryable and queued like a network error.
  */
 export async function sendSessionMessages(fetchJSON, sessionId, payloads, opts = {}) {
   const result = makeResult();
@@ -108,10 +120,9 @@ export async function sendSessionMessages(fetchJSON, sessionId, payloads, opts =
 
     const retryable = isRetryableSendFailure(res);
     if (opts.enqueueOnRetryable) {
-      return enqueueRemainder(sessionId, messages, start, result, retryable, res?.error ?? res);
+      return enqueueRemainder(sessionId, messages, start, result, retryable, res, chunk.length);
     }
-    result.retryable = retryable;
-    result.lastError = res?.error ?? res ?? null;
+    recordFailure(result, res, retryable, chunk.length);
     result.failed += messages.length - start;
     return result;
   }

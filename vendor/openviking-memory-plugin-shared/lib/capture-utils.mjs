@@ -18,6 +18,9 @@ const TOOL_RESULT_TYPES = new Set([
   "functioncalloutput",
 ]);
 
+const CONTENT_TEXT_TYPES = new Set(["text", "inputtext", "outputtext"]);
+const CONTENT_IMAGE_TYPES = new Set(["image", "inputimage", "outputimage"]);
+
 // Tool output is reported verbatim; the server owns truncation via
 // tool_output_externalization (threshold_chars, default 20000). This cap only
 // guards against pathological payloads.
@@ -124,7 +127,7 @@ function toolPayload(block, kind) {
       block.call?.arguments ??
       "";
   }
-  return block.output ??
+  const output = block.output ??
     block.state?.output ??
     block.result ??
     block.error ??
@@ -133,6 +136,21 @@ function toolPayload(block, kind) {
     block.content ??
     block.text ??
     "";
+  return contentBlocksText(output) ?? output;
+}
+
+// pi, dsh and Codex dynamic tools return a list of content blocks. Keep their
+// text as text: stringified JSON turns line breaks into literal "\n".
+function contentBlocksText(value) {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const chunks = [];
+  for (const block of value) {
+    const type = normalizeType(block?.type).replace(/_/g, "");
+    if (CONTENT_TEXT_TYPES.has(type) && typeof block.text === "string") chunks.push(block.text);
+    else if (CONTENT_IMAGE_TYPES.has(type)) chunks.push("[image]");
+    else return null;
+  }
+  return chunks.join("\n");
 }
 
 function toolId(block) {
@@ -490,6 +508,50 @@ export function shapeCapturePayload(payload, role, cfg = {}, { toolNameById = {}
       : shouldCaptureText(sanitizedText, role, cfg, { filters: false })).text
     : decision.text;
   return { parts, text: decision.shouldCapture ? decision.text : "", signalText: signalText || "", dropped: false };
+}
+
+// What a user says when something is worth remembering: asks to keep it,
+// preferences and decisions, facts about themselves, contact details.
+const CAPTURE_TRIGGERS = [
+  /\b(?:remember|memorize|store|save|capture|note|record)\b|preference|prefer|important|decision|decided|always|never/i,
+  /记住|保存|记录|记忆|偏好|喜欢|喜爱|崇拜|讨厌|害怕|重要|决定|总是|永远|优先|习惯|爱好|擅长|最爱|不喜欢/i,
+  /[\w.-]+@[\w.-]+\.\w+/,
+  /\+\d{10,}/,
+  /(?:我|my)\s*(?:是|叫|名字|name|住在|live|来自|from|生日|birthday|电话|phone|邮箱|email)/i,
+  /(?:我|i)\s*(?:喜欢|崇拜|讨厌|害怕|擅长|不会|爱|恨|想要|需要|希望|觉得|认为|相信)/i,
+  /(?:favorite|favourite|love|hate|enjoy|dislike|admire|idol|fan of)/i,
+];
+
+/** Whether `text` says something `captureMode: "keyword"` keeps. */
+export function hasCaptureTrigger(text) {
+  const value = sanitizeCapturedText(String(text || ""));
+  return CAPTURE_TRIGGERS.some((pattern) => pattern.test(value));
+}
+
+/**
+ * One host message as the session message to send, or null when nothing in it
+ * is to be captured. `role` is the host's own role for the message. Text parts
+ * lose injected context and go through `captureFilters`; tool calls and results
+ * stay structured parts, in the order the host had them, and never decide keep
+ * or drop. With `captureAssistantTurns` off only what the user wrote is sent:
+ * no assistant message, no tool call and no tool result.
+ */
+export function buildCaptureMessage(payload, role, cfg = {}, { toolNameById = {} } = {}) {
+  const wireRole = normalizeCaptureRole(role);
+  if (!wireRole) return null;
+  const userOnly = cfg.captureAssistantTurns === false;
+  if (userOnly && isAssistantSideCaptureRole(role)) return null;
+
+  const options = { toolMaxChars: cfg.captureToolMaxChars, toolNameById };
+  let parts = extractPartsFromPayload(payload, options);
+  if (parts.length === 0) {
+    // Some hosts supply an array of plain strings: text, but no structured parts.
+    const text = extractTextFromPayload(payload, options);
+    if (text) parts = [{ type: "text", text }];
+  }
+  if (userOnly) parts = parts.filter((part) => part?.type === "text");
+  const shaped = shapeCaptureParts(parts, wireRole, cfg).parts;
+  return shaped.length ? { role: wireRole, parts: shaped } : null;
 }
 
 export function extractCaptureTurns(rolloutEntries, cfg = {}) {

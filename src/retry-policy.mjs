@@ -47,6 +47,29 @@ export function resolveDeadLetterPolicy(value) {
   return DEAD_LETTER_POLICIES.includes(policy) ? policy : DEFAULT_DEAD_LETTER_POLICY;
 }
 
+/**
+ * Whether a failed write should be retried rather than settled.
+ *
+ * `isRetryableFailure` covers the transport-shaped answers: no status, a
+ * timeout, a rate limit, a 5xx. It deliberately does not cover the case where
+ * something in front of the server answers 2xx or 3xx with a body the server
+ * never wrote — an authenticating gateway's login page, a captive portal, a WAF
+ * interstitial. Those arrive as `ok: false` with a low status and used to be
+ * classified terminal, so a single gateway hiccup dead-lettered a record and
+ * blocked the session behind it.
+ *
+ * Upstream draws the same line in `isRetryableWriteFailure`: only an HTTP
+ * refusal (4xx) settles a write. We keep that shape but not their
+ * `isAuthFailure`, which treats every 403 as a credential problem — see
+ * `classifyOpenVikingFailure` for why a 403 here is usually an edge rejection.
+ */
+export function isRetryableWriteFailure(result) {
+  if (!result || result.ok) return false;
+  if (isRetryableFailure(result)) return true;
+  const status = Number(result.status || 0);
+  return status < 400;
+}
+
 export function classifyOpenVikingFailure(result) {
   if (!result || typeof result !== "object") {
     return { category: "retryable", status: null, retryable: true };
@@ -63,7 +86,7 @@ export function classifyOpenVikingFailure(result) {
       ? { category: "authentication", status, retryable: false }
       : { category: "rejected-content", status, retryable: false };
   }
-  if (isRetryableFailure(result)) {
+  if (isRetryableWriteFailure(result)) {
     return { category: "retryable", status, retryable: true };
   }
   return { category: "terminal", status, retryable: false };

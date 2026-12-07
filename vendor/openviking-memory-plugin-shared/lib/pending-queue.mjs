@@ -24,7 +24,7 @@ import { mkdir, readdir, readFile, rename, writeFile, unlink, stat, chmod, utime
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { isRetryableFailure } from "./retryable.mjs";
+import { isRetryableFailure, isRetryableWriteFailure } from "./retryable.mjs";
 
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_TTL_DAYS = 7;
@@ -67,9 +67,10 @@ function getTTLDays() {
   return Number.isFinite(v) && v >= 0 ? v : DEFAULT_TTL_DAYS;
 }
 
-function getReplayLimit() {
+function getReplayLimit(hostLimit) {
   const v = parseInt(process.env.OPENVIKING_PENDING_REPLAY_LIMIT || "", 10);
-  return Number.isFinite(v) && v > 0 ? v : DEFAULT_REPLAY_LIMIT;
+  if (Number.isFinite(v) && v > 0) return v;
+  return hostLimit > 0 ? hostLimit : DEFAULT_REPLAY_LIMIT;
 }
 
 function stableStringify(value) {
@@ -110,7 +111,7 @@ function pendingFromProcessingFilename(filename) {
 }
 
 function isRetryableReplayFailure(res) {
-  return isRetryableFailure(res);
+  return isRetryableWriteFailure(res);
 }
 
 async function readEntry(dir, filename) {
@@ -387,7 +388,7 @@ export async function replayPending(fetchJSON, log, options = {}) {
     return { replayed: 0, failed: 0, skipped: 0, deferred: 0 };
   }
 
-  const replayLimit = getReplayLimit();
+  const replayLimit = getReplayLimit(options.limit);
   log("pending-queue", { count: pending.length, replayLimit, action: "replay-start" });
 
   let replayed = 0;
@@ -487,4 +488,88 @@ export async function replayPending(fetchJSON, log, options = {}) {
   });
 
   return { replayed, failed, skipped, deferred };
+}
+
+/** Whether the queue still holds messages for this session. */
+export async function hasPendingWrites(sessionId) {
+  return (await listPending()).some(
+    ({ entry }) => entry.type === "addMessage" && entry.sessionId === sessionId,
+  );
+}
+
+/**
+ * Queue a commit that replays after every message queued for this session.
+ * Writes can be stamped ahead of the clock (batch remainders are), and dedup
+ * would keep an older queued commit at its earlier position, so the session's
+ * queued commits are replaced rather than added to.
+ */
+export async function enqueueCommitAfterWrites(sessionId, payload = {}) {
+  let lastWrite = 0;
+  for (const { filename, entry } of await listPending()) {
+    if (entry.sessionId !== sessionId) continue;
+    if (entry.type === "addMessage") lastWrite = Math.max(lastWrite, entry.createdAt || 0);
+    else if (entry.type === "commitSession") await dequeue(filename);
+  }
+  return enqueue("commitSession", sessionId, payload, {
+    createdAt: Math.max(Date.now(), lastWrite + 1),
+  });
+}
+
+/**
+ * Call before sending a commit. A commit archives only the messages the server
+ * already has, and replay sends only what is queued, so a commit that overtakes
+ * the session's queued messages leaves them unarchived for good. When the
+ * session has queued messages this replays the queue first; if they are still
+ * queued afterwards, the commit is queued behind them.
+ *
+ * @returns {Promise<null | {ok: boolean}>} null when the commit can be sent
+ *   now, otherwise the result of queueing it.
+ */
+export async function deferCommitBehindPendingWrites(fetchJSON, sessionId, payload = {}, log = () => {}) {
+  // One replay stops at the replay limit; the commit keeps going while the
+  // queue moves, so a long queued capture is not left for later session starts.
+  while (await hasPendingWrites(sessionId)) {
+    let round;
+    try {
+      round = await replayPending(fetchJSON, log, { consumeRetries: false });
+    } catch {
+      break;
+    }
+    if (!(round.replayed > 0) || round.failed > 0) break;
+  }
+  if (!(await hasPendingWrites(sessionId))) return null;
+  return enqueueCommitAfterWrites(sessionId, payload);
+}
+
+/**
+ * Commit a session. The commit waits behind the session's queued writes when it
+ * has any, and is queued for replay itself when the server cannot take it now;
+ * `queue: false` sends it once and leaves any retry to the caller.
+ *
+ * Returns the server's answer, with `pendingQueued` set when the commit was
+ * parked; a commit parked behind queued writes without being sent comes back as
+ * `{ ok: false, deferred: true }`.
+ */
+export async function commitSession(fetchJSON, sessionId, body = {}, { queue = true, log = () => {} } = {}) {
+  if (queue) {
+    const deferred = await deferCommitBehindPendingWrites(fetchJSON, sessionId, body, log);
+    if (deferred) {
+      return { ok: false, deferred: true, pendingQueued: deferred.ok, pendingEnqueueFailed: !deferred.ok };
+    }
+  }
+  const result = await fetchJSON(`/api/v1/sessions/${encodeURIComponent(sessionId)}/commit`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (queue && !result.ok && isRetryableFailure(result)) {
+    let parked = { ok: false };
+    try {
+      parked = await enqueue("commitSession", sessionId, body);
+    } catch {
+      // Reported through pendingEnqueueFailed.
+    }
+    if (parked.ok) result.pendingQueued = true;
+    else result.pendingEnqueueFailed = true;
+  }
+  return result;
 }

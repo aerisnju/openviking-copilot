@@ -142,3 +142,41 @@ test("rejects malformed input instead of silently capturing partial state", () =
   assert.throws(() => normalizeCopilotEvents({}, "session-a"), /events must be an array/);
   assert.throws(() => normalizeCopilotEvents([], ""), /sourceSessionId/);
 });
+
+// Hosts that run tools in-process return content blocks rather than a string.
+// JSON.stringify turns their line breaks into literal "\n"; upstream fixed this
+// in OpenViking #8263 and we follow it.
+test("keeps a content-block tool result as text instead of stringified JSON", () => {
+  const mk = (result) => normalizeCopilotEvents([{
+    id: "cb-1",
+    type: "tool.execution_complete",
+    timestamp: "2026-12-07T00:00:00Z",
+    data: { toolCallId: "c1", toolName: "powershell", success: true, result },
+  }], "session-cb", { captureToolResults: true })[0].payload.parts[0].tool_output;
+
+  assert.equal(
+    mk({ content: [{ type: "text", text: "line one\nline two" }, { type: "text", text: "line three" }] }),
+    "line one\nline two\nline three",
+  );
+  assert.equal(mk([{ type: "text", text: "x\ny" }]), "x\ny");
+  // An image block is noted rather than dropped, matching upstream.
+  assert.equal(mk({ content: [{ type: "text", text: "ok" }, { type: "image", data: "x" }] }), "ok\n[image]");
+});
+
+test("leaves tool results that are not content blocks alone", () => {
+  const mk = (result) => normalizeCopilotEvents([{
+    id: "cb-2",
+    type: "tool.execution_complete",
+    timestamp: "2026-12-07T00:00:00Z",
+    data: { toolCallId: "c2", toolName: "powershell", success: true, result },
+  }], "session-cb", { captureToolResults: true })[0].payload.parts[0].tool_output;
+
+  assert.equal(mk("plain text\nsecond"), "plain text\nsecond");
+  assert.equal(mk({ foo: "bar" }), '{"foo":"bar"}');
+  // An unrecognised block type falls back to the previous behaviour rather than
+  // silently dropping content.
+  assert.equal(
+    mk({ content: [{ type: "text", text: "a" }, { type: "weird" }] }),
+    '{"content":[{"type":"text","text":"a"},{"type":"weird"}]}',
+  );
+});

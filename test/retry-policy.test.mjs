@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyOpenVikingFailure, resolveDeadLetterPolicy } from "../src/retry-policy.mjs";
+import {
+  classifyOpenVikingFailure,
+  isRetryableWriteFailure,
+  resolveDeadLetterPolicy,
+} from "../src/retry-policy.mjs";
 
 test("classifies transient, authentication, terminal, and accepted outcomes", () => {
   assert.deepEqual(classifyOpenVikingFailure({ status: 503 }), {
@@ -61,5 +65,33 @@ test("resolves the dead-letter policy with a strict default", () => {
   assert.equal(resolveDeadLetterPolicy("nonsense"), "hold");
   assert.equal(resolveDeadLetterPolicy("HOLD"), "hold");
   assert.equal(resolveDeadLetterPolicy(" discard "), "discard");
+});
+
+
+// A gateway login page, a captive portal or a WAF interstitial answers 2xx with
+// a body the server never wrote. Settling those as terminal dead-letters a
+// record and blocks the session behind it, so they are retried instead. Upstream
+// draws the same line: only an HTTP refusal (4xx) settles a write.
+test("retries a non-4xx write failure instead of dead-lettering it", () => {
+  const gateway = { ok: false, status: 200, error: { message: "non-JSON response (text/html)" } };
+  assert.deepEqual(classifyOpenVikingFailure(gateway), {
+    category: "retryable",
+    status: 200,
+    retryable: true,
+  });
+  assert.equal(classifyOpenVikingFailure({ ok: false, status: 302 }).retryable, true);
+  assert.equal(isRetryableWriteFailure(gateway), true);
+  assert.equal(isRetryableWriteFailure({ ok: false, status: 302 }), true);
+});
+
+test("still settles an HTTP refusal", () => {
+  // A 4xx is the server (or the edge) refusing this payload; retrying it forever
+  // would keep the queue blocked, which is the failure the dead-letter policy
+  // exists to bound.
+  for (const status of [400, 401, 403, 404, 409, 422]) {
+    assert.equal(isRetryableWriteFailure({ ok: false, status }), false, `status ${status}`);
+  }
+  assert.equal(isRetryableWriteFailure({ ok: true, status: 200 }), false);
+  assert.equal(isRetryableWriteFailure(null), false);
 });
 

@@ -6,7 +6,9 @@ import { execFileSync } from "node:child_process";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const vendorRoot = resolve(repositoryRoot, "vendor", "openviking-memory-plugin-shared");
-
+// The shared library moved here from examples/memory-plugin-shared/lib; the
+// manifest records the new upstream paths, so the mapping is one place.
+const UPSTREAM_LIB_PREFIX = "examples/agent-hook-plugin/lib/";
 function sha256(data) {
   return createHash("sha256").update(data).digest("hex");
 }
@@ -26,7 +28,7 @@ export async function verifyVendoredIntegrity() {
   for (const [path, expected] of Object.entries(manifest.files)) {
     const target = path === "LICENSE"
       ? resolve(vendorRoot, "LICENSE")
-      : resolve(vendorRoot, "lib", path.replace("examples/memory-plugin-shared/lib/", ""));
+      : resolve(vendorRoot, "lib", path.replace(UPSTREAM_LIB_PREFIX, ""));
     let actual;
     try {
       actual = sha256(await readFile(target));
@@ -89,7 +91,7 @@ export async function checkUpstreamDrift({ localClone, upstreamRef = "HEAD" } = 
   } catch {
     return { ok: false, reason: "pinned-commit-missing", clone: localClone, pinned: from, upstream: to };
   }
-  const log = gitLog(localClone, from, to, ["examples/memory-plugin-shared/lib"]);
+  const log = gitLog(localClone, from, to, [UPSTREAM_LIB_PREFIX.replace(/\/$/, "")]);
   const commits = log ? log.split("\n").map((line) => line.trim()) : [];
   return {
     ok: true,

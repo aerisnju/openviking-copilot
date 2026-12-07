@@ -1,6 +1,6 @@
 # OpenViking shared memory-plugin modules
 
-Source commit: [14fa24dc59228c94461a9d331b0727bc5af97349](https://github.com/volcengine/OpenViking/commit/14fa24dc59228c94461a9d331b0727bc5af97349)
+Source commit: [af4be1c1e34e0b039967b77d79090f82b0a852a6](https://github.com/volcengine/OpenViking/commit/af4be1c1e34e0b039967b77d79090f82b0a852a6)
 
 The vendored source files and copied upstream LICENSE are from OpenViking
 and are licensed under the GNU Affero General Public License v3.0. See

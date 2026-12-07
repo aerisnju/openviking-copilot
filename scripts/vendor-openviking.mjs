@@ -19,7 +19,7 @@ const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * script refuses to overwrite, so an accidental run cannot silently change the
  * dependency under a passing test suite.
  */
-const DEFAULT_COMMIT = "168037c8d99fec270742ffda6014d65382a0f04a";
+const DEFAULT_COMMIT = "af4be1c1e34e0b039967b77d79090f82b0a852a6";
 
 function argument(name, fallback = null) {
   const index = process.argv.indexOf(name);
@@ -40,35 +40,36 @@ const destination = resolve(
   "openviking-memory-plugin-shared",
 );
 const stage = `${destination}.staging-${randomUUID()}`;
-const upstreamLibPrefix = "examples/memory-plugin-shared/lib/";
+// The shared library moved from examples/memory-plugin-shared/lib to
+// examples/agent-hook-plugin/lib, and its MANIFEST file was dropped. Only the
+// modules the adapter actually reaches are listed, so a new upstream module is a
+// deliberate addition here rather than a silent one.
+const upstreamLibPrefix = "examples/agent-hook-plugin/lib/";
 
 const upstreamFiles = [
-  "examples/memory-plugin-shared/lib/MANIFEST",
-  "examples/memory-plugin-shared/lib/agent-hook-runtime.mjs",
-  "examples/memory-plugin-shared/lib/async-writer.mjs",
-  "examples/memory-plugin-shared/lib/batch-send.mjs",
-  "examples/memory-plugin-shared/lib/capture-utils.mjs",
-  "examples/memory-plugin-shared/lib/config-schema.mjs",
-  "examples/memory-plugin-shared/lib/credentials.mjs",
-  "examples/memory-plugin-shared/lib/debug-log.mjs",
-  "examples/memory-plugin-shared/lib/doctor-core.mjs",
-  "examples/memory-plugin-shared/lib/input-filters.mjs",
-  "examples/memory-plugin-shared/lib/mcp-proxy-config.mjs",
-  "examples/memory-plugin-shared/lib/mcp-proxy-core.mjs",
-  "examples/memory-plugin-shared/lib/ov-http.mjs",
-  "examples/memory-plugin-shared/lib/pending-queue.mjs",
-  "examples/memory-plugin-shared/lib/plugin-config.mjs",
-  "examples/memory-plugin-shared/lib/profile-inject.mjs",
-  "examples/memory-plugin-shared/lib/recall-compress-core.mjs",
-  "examples/memory-plugin-shared/lib/recall-core.mjs",
-  "examples/memory-plugin-shared/lib/retryable.mjs",
-  "examples/memory-plugin-shared/lib/session-model.mjs",
-  "examples/memory-plugin-shared/lib/setup-wizard.mjs",
-  "examples/memory-plugin-shared/lib/uri-guard.mjs",
-  "examples/memory-plugin-shared/lib/workspace-config.mjs",
-  "examples/memory-plugin-shared/lib/workspace-identity.mjs",
-  "examples/memory-plugin-shared/lib/workspace-peer.mjs",
-  "examples/memory-plugin-shared/lib/workspace-registry.mjs",
+  "examples/agent-hook-plugin/lib/agent-hook-runtime.mjs",
+  "examples/agent-hook-plugin/lib/batch-send.mjs",
+  "examples/agent-hook-plugin/lib/capture-utils.mjs",
+  "examples/agent-hook-plugin/lib/config-schema.mjs",
+  "examples/agent-hook-plugin/lib/credentials.mjs",
+  "examples/agent-hook-plugin/lib/debug-log.mjs",
+  "examples/agent-hook-plugin/lib/input-filters.mjs",
+  "examples/agent-hook-plugin/lib/mcp-proxy-config.mjs",
+  "examples/agent-hook-plugin/lib/mcp-proxy-core.mjs",
+  "examples/agent-hook-plugin/lib/ov-http.mjs",
+  "examples/agent-hook-plugin/lib/pending-queue.mjs",
+  "examples/agent-hook-plugin/lib/plugin-config.mjs",
+  "examples/agent-hook-plugin/lib/profile-inject.mjs",
+  "examples/agent-hook-plugin/lib/recall-compress-core.mjs",
+  "examples/agent-hook-plugin/lib/recall-core.mjs",
+  "examples/agent-hook-plugin/lib/retryable.mjs",
+  "examples/agent-hook-plugin/lib/session-model.mjs",
+  "examples/agent-hook-plugin/lib/setup-wizard.mjs",
+  "examples/agent-hook-plugin/lib/uri-guard.mjs",
+  "examples/agent-hook-plugin/lib/workspace-config.mjs",
+  "examples/agent-hook-plugin/lib/workspace-identity.mjs",
+  "examples/agent-hook-plugin/lib/workspace-peer.mjs",
+  "examples/agent-hook-plugin/lib/workspace-registry.mjs",
   "LICENSE",
 ];
 
