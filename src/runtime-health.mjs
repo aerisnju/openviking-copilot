@@ -8,6 +8,22 @@ const DEFAULT_STATE_ROOT = join(homedir(), ".openviking", "copilot", "state");
 const DAY = 86_400_000;
 
 /**
+ * A one-line reason for an unreadable partition.
+ *
+ * The two causes look identical in a verdict — the state cannot be read — but
+ * they call for opposite responses. A lock held by a live process clears on its
+ * own once that process finishes; a corrupt or unparseable file does not. The
+ * lock message is passed through because it already names the holder.
+ */
+function describeUnreadable(error) {
+  const message = String(error?.message || "");
+  if (/lock/i.test(message)) return `lock: ${message}`;
+  if (error?.code === "ENOENT") return "state file disappeared";
+  if (error instanceof SyntaxError) return `invalid JSON: ${message}`;
+  return error?.code ? `${error.code}: ${message}` : message || "unknown";
+}
+
+/**
  * Turn raw partition facts into a small set of health verdicts.
  *
  * Host logs rotate in about three days, so "no errors in the log" says little
@@ -85,8 +101,15 @@ export async function buildHealthReport({
     let state;
     try {
       state = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
-    } catch {
-      sessions.push({ stateDirectoryId: entry.name, status: "unreadable", issues: [{ severity: "warning", code: "unreadable_state" }] });
+    } catch (error) {
+      sessions.push({
+        stateDirectoryId: entry.name,
+        status: "unreadable",
+        // The reason is what separates a corrupt file from a lock held by a
+        // live process; without it the verdict sends an operator hunting.
+        error: describeUnreadable(error),
+        issues: [{ severity: "warning", code: "unreadable_state" }],
+      });
       continue;
     }
     if (typeof state.sourceSessionId !== "string" || !state.sourceSessionId) continue;
@@ -95,8 +118,13 @@ export async function buildHealthReport({
     let snapshot;
     try {
       snapshot = await store.snapshot();
-    } catch {
-      sessions.push({ sessionId: state.sourceSessionId, status: "unreadable", issues: [{ severity: "warning", code: "unreadable_state" }] });
+    } catch (error) {
+      sessions.push({
+        sessionId: state.sourceSessionId,
+        status: "unreadable",
+        error: describeUnreadable(error),
+        issues: [{ severity: "warning", code: "unreadable_state" }],
+      });
       continue;
     }
 

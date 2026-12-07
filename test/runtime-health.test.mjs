@@ -130,3 +130,44 @@ test("returns an ok report when no state root exists", async () => {
   assert.equal(report.status, "ok");
   assert.deepEqual(report.sessions, []);
 });
+// A lock held by a live process and a corrupt state file both read as
+// "unreadable", but they call for opposite responses: the first clears on its
+// own, the second never will. The verdict has to carry which one it is.
+test("reports why a partition could not be read", async () => {
+  const { createHash } = await import("node:crypto");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const root = await mkdtemp(join(tmpdir(), "ov-health-unreadable-"));
+  const sessionId = "session-locked";
+  const directory = join(root, createHash("sha256").update(sessionId).digest("hex"));
+  try {
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "state.json"), JSON.stringify({
+      schemaVersion: 1,
+      sourceSessionId: sessionId,
+      lastObservedSequence: 0,
+      lastAcknowledgedSequence: -1,
+      lastResolvedSequence: -1,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }));
+    // Hold the lock from this process, so it reads as live rather than stale.
+    await mkdir(join(directory, "lock"));
+    await writeFile(join(directory, "lock", "owner.json"), JSON.stringify({
+      pid: process.pid,
+      token: "t",
+      acquiredAt: new Date().toISOString(),
+    }));
+
+    const report = await buildHealthReport({
+      stateRoot: root,
+      remoteSession: async () => null,
+      lockWaitMs: 200,
+    });
+    const [session] = report.sessions;
+    assert.equal(session.status, "unreadable");
+    assert.match(session.error, /lock/i);
+    assert.match(session.error, new RegExp(String(process.pid)));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
